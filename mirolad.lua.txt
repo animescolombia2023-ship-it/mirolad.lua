@@ -1,0 +1,684 @@
+repeat task.wait() until game:IsLoaded()
+
+-- ================= SERVICES =================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- ================= CONFIG =================
+local MIN_FOV, MAX_FOV = 30, 180
+local FOV = 80
+
+local MIN_DISTANCE, MAX_DISTANCE = 50, 1000
+local AIM_DISTANCE = 300
+
+local AimbotEnabled = false
+local ESPEnabled = false
+local ShowFOV = false
+local AimPartMode = "Head"
+local ExcludedPlayers = {}
+local MaxExcludedPlayers = 4
+
+-- ================= OPTIMIZATION CACHE =================
+local _cache = {
+    players = {},
+    lastUpdate = 0,
+    frameCount = 0,
+    espPool = {},
+    raycastParams = nil
+}
+
+-- Inicializar RaycastParams una sola vez
+_cache.raycastParams = RaycastParams.new()
+_cache.raycastParams.FilterDescendantsInstances = {}
+_cache.raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+
+-- ================= GUI =================
+local ScreenGui = Instance.new("ScreenGui", LocalPlayer:WaitForChild("PlayerGui"))
+ScreenGui.Name = "Mirolad Aim 🎯"
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.DisplayOrder = 9999
+ScreenGui.ResetOnSpawn = false
+
+-- ================= LOGO (OPTIMIZED) =================
+local Logo = Instance.new("TextButton")
+Logo.Size = UDim2.new(0,72,0,72)
+Logo.Position = UDim2.new(0.06,0,0.08,0)
+Logo.AnchorPoint = Vector2.new(0.5,0.5)
+Logo.BackgroundTransparency = 0.3
+Logo.Text = ""
+Logo.Draggable = true
+Logo.Parent = ScreenGui
+
+local LogoCorner = Instance.new("UICorner")
+LogoCorner.CornerRadius = UDim.new(1,0)
+LogoCorner.Parent = Logo
+
+local LogoLabel = Instance.new("TextLabel")
+LogoLabel.Size = UDim2.new(1,0,1,0)
+LogoLabel.BackgroundTransparency = 1
+LogoLabel.Text = "Mirolad"
+LogoLabel.Font = Enum.Font.GothamBold
+LogoLabel.TextScaled = true
+LogoLabel.TextColor3 = Color3.new(1,1,1)
+LogoLabel.Parent = Logo
+
+local LogoStroke = Instance.new("UIStroke")
+LogoStroke.Thickness = 3
+LogoStroke.Parent = Logo
+
+-- ================= HUB (OPTIMIZED) =================
+local Hub = Instance.new("Frame")
+Hub.Size = UDim2.new(0,340,0,360)
+Hub.Position = UDim2.new(0.14,0,0.12,0)
+Hub.BackgroundColor3 = Color3.fromRGB(18,18,22)
+Hub.BackgroundTransparency = 0.1
+Hub.Visible = false
+Hub.Parent = ScreenGui
+
+Instance.new("UICorner", Hub)
+
+local Header = Instance.new("TextLabel")
+Header.Size = UDim2.new(1,0,0,34)
+Header.BackgroundTransparency = 1
+Header.Text = "MiroladHub"
+Header.Font = Enum.Font.GothamBold
+Header.TextScaled = true
+Header.TextColor3 = Color3.fromRGB(230,230,230)
+Header.Parent = Hub
+
+Logo.MouseButton1Click:Connect(function()
+    Hub.Visible = not Hub.Visible
+end)
+
+-- ================= TEAM CHECK HUB (OPTIMIZED) =================
+local TeamCheckHub = Instance.new("Frame")
+TeamCheckHub.Size = UDim2.new(0,340,0,420)
+TeamCheckHub.Position = UDim2.new(0.32,0,0.12,0)
+TeamCheckHub.BackgroundColor3 = Color3.fromRGB(22,18,28)
+TeamCheckHub.BackgroundTransparency = 0.1
+TeamCheckHub.Visible = false
+TeamCheckHub.Parent = ScreenGui
+
+Instance.new("UICorner", TeamCheckHub)
+
+local PlayersScrollFrame = Instance.new("ScrollingFrame")
+PlayersScrollFrame.Size = UDim2.new(1, -40, 1, -80)
+PlayersScrollFrame.Position = UDim2.new(0, 20, 0, 80)
+PlayersScrollFrame.BackgroundTransparency = 1
+PlayersScrollFrame.BorderSizePixel = 0
+PlayersScrollFrame.ScrollBarThickness = 6
+PlayersScrollFrame.ScrollBarImageColor3 = Color3.fromRGB(100, 60, 120)
+PlayersScrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+PlayersScrollFrame.Parent = TeamCheckHub
+
+local PlayersListLayout = Instance.new("UIListLayout")
+PlayersListLayout.Padding = UDim.new(0, 5)
+PlayersListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+PlayersListLayout.Parent = PlayersScrollFrame
+
+local TeamCheckHeader = Instance.new("TextLabel")
+TeamCheckHeader.Size = UDim2.new(1,0,0,34)
+TeamCheckHeader.BackgroundTransparency = 1
+TeamCheckHeader.Text = "Team Check"
+TeamCheckHeader.Font = Enum.Font.GothamBold
+TeamCheckHeader.TextScaled = true
+TeamCheckHeader.TextColor3 = Color3.fromRGB(230,180,230)
+TeamCheckHeader.Parent = TeamCheckHub
+
+-- ================= FOV CIRCLE =================
+local FOVCircle = Instance.new("Frame")
+FOVCircle.AnchorPoint = Vector2.new(0.5,0.5)
+FOVCircle.BackgroundTransparency = 1
+FOVCircle.Visible = false
+FOVCircle.Parent = ScreenGui
+
+local FOVCorner = Instance.new("UICorner")
+FOVCorner.CornerRadius = UDim.new(1,0)
+FOVCorner.Parent = FOVCircle
+
+local FOVStroke = Instance.new("UIStroke")
+FOVStroke.Thickness = 2
+FOVStroke.Parent = FOVCircle
+
+-- ================= RAINBOW SYSTEM OPTIMIZED =================
+local RainbowColor = Color3.new(1,1,1)
+local rainbowHue = 0
+
+local function updateRainbow()
+    rainbowHue = (rainbowHue + 0.01) % 1
+    RainbowColor = Color3.fromHSV(rainbowHue, 1, 1)
+    FOVStroke.Color = RainbowColor
+    LogoStroke.Color = RainbowColor
+end
+
+-- ================= PLAYER CACHE SYSTEM =================
+local function updatePlayerCache()
+    local currentTime = tick()
+    if currentTime - _cache.lastUpdate < 1 then return end
+    
+    _cache.lastUpdate = currentTime
+    _cache.players = {}
+    
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            table.insert(_cache.players, player)
+        end
+    end
+end
+
+-- ================= FUNCIONES TEAM CHECK OPTIMIZADAS =================
+local lastTeamCheckUpdate = 0
+local function updateExcludedPlayersDisplay()
+    local currentTime = tick()
+    if currentTime - lastTeamCheckUpdate < 0.2 then return end
+    lastTeamCheckUpdate = currentTime
+    
+    -- Limpiar UI vieja eficientemente
+    for _, child in pairs(PlayersScrollFrame:GetChildren()) do
+        if child:IsA("Frame") or child:IsA("TextLabel") then
+            child:Destroy()
+        end
+    end
+    
+    for _, child in pairs(TeamCheckHub:GetChildren()) do
+        if child.Name == "StatusLabel" or child.Name == "ClearAllBtn" then
+            child:Destroy()
+        end
+    end
+    
+    -- Actualizar caché de jugadores
+    updatePlayerCache()
+    
+    -- Mostrar contador
+    local statusLabel = Instance.new("TextLabel")
+    statusLabel.Name = "StatusLabel"
+    statusLabel.Size = UDim2.new(1,0,0,30)
+    statusLabel.Position = UDim2.new(0,0,0,40)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Text = string.format("Excluidos: %d/%d", #ExcludedPlayers, MaxExcludedPlayers)
+    statusLabel.Font = Enum.Font.GothamBold
+    statusLabel.TextColor3 = Color3.fromRGB(220,180,220)
+    statusLabel.TextSize = 18
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Center
+    statusLabel.Parent = TeamCheckHub
+    
+    -- Procesar jugadores excluidos
+    if #ExcludedPlayers > 0 then
+        local excludedLabel = Instance.new("TextLabel")
+        excludedLabel.Size = UDim2.new(1, 0, 0, 20)
+        excludedLabel.BackgroundTransparency = 1
+        excludedLabel.Text = "=== EXCLUIDOS ==="
+        excludedLabel.Font = Enum.Font.GothamBold
+        excludedLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+        excludedLabel.TextSize = 14
+        excludedLabel.LayoutOrder = 0
+        excludedLabel.Parent = PlayersScrollFrame
+        
+        for i, player in ipairs(ExcludedPlayers) do
+            if player and player.Parent then
+                local entry = Instance.new("Frame")
+                entry.Size = UDim2.new(1, 0, 0, 30)
+                entry.BackgroundColor3 = Color3.fromRGB(60, 30, 50)
+                entry.LayoutOrder = i
+                entry.Parent = PlayersScrollFrame
+                
+                Instance.new("UICorner", entry)
+                
+                local playerName = Instance.new("TextLabel")
+                playerName.Size = UDim2.new(0.7, 0, 1, 0)
+                playerName.BackgroundTransparency = 1
+                playerName.Text = player.Name
+                playerName.Font = Enum.Font.Gotham
+                playerName.TextColor3 = Color3.new(1, 1, 1)
+                playerName.TextSize = 14
+                playerName.TextXAlignment = Enum.TextXAlignment.Left
+                playerName.Position = UDim2.new(0, 10, 0, 0)
+                playerName.Parent = entry
+                
+                local removeBtn = Instance.new("TextButton")
+                removeBtn.Size = UDim2.new(0, 70, 0, 24)
+                removeBtn.Position = UDim2.new(1, -75, 0, 3)
+                removeBtn.Text = "REMOVER"
+                removeBtn.Font = Enum.Font.GothamBold
+                removeBtn.TextSize = 12
+                removeBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+                removeBtn.TextColor3 = Color3.new(1, 1, 1)
+                removeBtn.Parent = entry
+                
+                Instance.new("UICorner", removeBtn)
+                
+                removeBtn.MouseButton1Click:Connect(function()
+                    table.remove(ExcludedPlayers, i)
+                    task.defer(updateExcludedPlayersDisplay)
+                end)
+            end
+        end
+    end
+    
+    -- Procesar jugadores disponibles
+    local availableLabel = Instance.new("TextLabel")
+    availableLabel.Size = UDim2.new(1, 0, 0, 20)
+    availableLabel.BackgroundTransparency = 1
+    availableLabel.Text = "=== DISPONIBLES ==="
+    availableLabel.Font = Enum.Font.GothamBold
+    availableLabel.TextColor3 = Color3.fromRGB(100, 255, 100)
+    availableLabel.TextSize = 14
+    availableLabel.LayoutOrder = 100
+    availableLabel.Parent = PlayersScrollFrame
+    
+    local layoutOrder = 101
+    
+    for _, player in ipairs(_cache.players) do
+        if player and player.Parent then
+            local isExcluded = false
+            for _, excluded in ipairs(ExcludedPlayers) do
+                if excluded == player then
+                    isExcluded = true
+                    break
+                end
+            end
+            
+            if not isExcluded then
+                local entry = Instance.new("Frame")
+                entry.Size = UDim2.new(1, 0, 0, 30)
+                entry.BackgroundColor3 = Color3.fromRGB(34, 44, 40)
+                entry.LayoutOrder = layoutOrder
+                entry.Parent = PlayersScrollFrame
+                
+                Instance.new("UICorner", entry)
+                
+                local playerName = Instance.new("TextLabel")
+                playerName.Size = UDim2.new(0.7, 0, 1, 0)
+                playerName.BackgroundTransparency = 1
+                playerName.Text = player.Name
+                playerName.Font = Enum.Font.Gotham
+                playerName.TextColor3 = Color3.new(1, 1, 1)
+                playerName.TextSize = 14
+                playerName.TextXAlignment = Enum.TextXAlignment.Left
+                playerName.Position = UDim2.new(0, 10, 0, 0)
+                playerName.Parent = entry
+                
+                local addBtn = Instance.new("TextButton")
+                addBtn.Size = UDim2.new(0, 70, 0, 24)
+                addBtn.Position = UDim2.new(1, -75, 0, 3)
+                addBtn.Text = #ExcludedPlayers < MaxExcludedPlayers and "EXCLUIR" or "LLENO"
+                addBtn.Font = Enum.Font.GothamBold
+                addBtn.TextSize = 12
+                addBtn.BackgroundColor3 = #ExcludedPlayers < MaxExcludedPlayers and Color3.fromRGB(60, 160, 60) or Color3.fromRGB(100, 100, 100)
+                addBtn.TextColor3 = Color3.new(1, 1, 1)
+                addBtn.AutoButtonColor = #ExcludedPlayers < MaxExcludedPlayers
+                addBtn.Parent = entry
+                
+                Instance.new("UICorner", addBtn)
+                
+                if #ExcludedPlayers < MaxExcludedPlayers then
+                    addBtn.MouseButton1Click:Connect(function()
+                        table.insert(ExcludedPlayers, player)
+                        task.defer(updateExcludedPlayersDisplay)
+                    end)
+                end
+                
+                layoutOrder = layoutOrder + 1
+            end
+        end
+    end
+    
+    -- Botón para limpiar todos
+    if #ExcludedPlayers > 0 then
+        local clearBtn = Instance.new("TextButton")
+        clearBtn.Name = "ClearAllBtn"
+        clearBtn.Size = UDim2.new(0.8, 0, 0, 35)
+        clearBtn.Position = UDim2.new(0.1, 0, 1, -40)
+        clearBtn.Text = "LIMPIAR TODOS"
+        clearBtn.Font = Enum.Font.GothamBold
+        clearBtn.TextScaled = true
+        clearBtn.BackgroundColor3 = Color3.fromRGB(180, 60, 60)
+        clearBtn.TextColor3 = Color3.new(1, 1, 1)
+        clearBtn.Parent = TeamCheckHub
+        
+        Instance.new("UICorner", clearBtn)
+        
+        clearBtn.MouseButton1Click:Connect(function()
+            ExcludedPlayers = {}
+            task.defer(updateExcludedPlayersDisplay)
+        end)
+    end
+end
+
+-- ================= BOTONES OPTIMIZADOS =================
+local buttons = {}
+
+local function createButton(name, position, text, callback, defaultColor)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0,300,0,40)
+    btn.Position = position
+    btn.Text = text
+    btn.Font = Enum.Font.GothamBold
+    btn.TextScaled = true
+    btn.BackgroundColor3 = defaultColor or Color3.fromRGB(44,44,50)
+    btn.TextColor3 = Color3.fromRGB(230,230,230)
+    btn.Parent = Hub
+    
+    Instance.new("UICorner", btn)
+    
+    btn.MouseButton1Click:Connect(callback)
+    buttons[name] = btn
+    return btn
+end
+
+-- Team Check Button
+buttons.TeamCheck = createButton("TeamCheck", UDim2.new(0,20,0,298), "Team Check - OFF", function()
+    TeamCheckHub.Visible = not TeamCheckHub.Visible
+    buttons.TeamCheck.Text = "Team Check - "..(TeamCheckHub.Visible and "ON" or "OFF")
+    if TeamCheckHub.Visible then
+        task.defer(updateExcludedPlayersDisplay)
+    end
+end, Color3.fromRGB(80,40,100))
+
+-- Aimbot Button
+buttons.Aimbot = createButton("Aimbot", UDim2.new(0,20,0,44), "Aimbot - OFF", function()
+    AimbotEnabled = not AimbotEnabled
+    ShowFOV = AimbotEnabled
+    FOVCircle.Visible = ShowFOV
+    buttons.Aimbot.Text = "Aimbot - "..(AimbotEnabled and "ON" or "OFF")
+end)
+
+-- Aim Part Button
+buttons.AimPart = createButton("AimPart", UDim2.new(0,20,0,94), "Aim Part: HEAD", function()
+    AimPartMode = AimPartMode == "Head" and "Body" or "Head"
+    buttons.AimPart.Text = "Aim Part: "..string.upper(AimPartMode)
+end, Color3.fromRGB(70,120,200))
+
+-- ESP Button
+buttons.ESP = createButton("ESP", UDim2.new(0,20,0,250), "ESP - OFF", function()
+    ESPEnabled = not ESPEnabled
+    buttons.ESP.Text = "ESP - "..(ESPEnabled and "ON" or "OFF")
+end)
+
+-- ================= SLIDERS OPTIMIZADOS =================
+local sliders = {}
+
+local function createSlider(yPos, text, min, max, value, color, callback)
+    local sliderGroup = {}
+    
+    sliderGroup.label = Instance.new("TextLabel")
+    sliderGroup.label.Position = UDim2.new(0,20,0,yPos)
+    sliderGroup.label.Size = UDim2.new(0,300,0,18)
+    sliderGroup.label.BackgroundTransparency = 1
+    sliderGroup.label.Text = text..": "..value
+    sliderGroup.label.TextColor3 = Color3.fromRGB(220,220,220)
+    sliderGroup.label.Parent = Hub
+
+    sliderGroup.frame = Instance.new("Frame")
+    sliderGroup.frame.Position = UDim2.new(0,20,0,yPos+18)
+    sliderGroup.frame.Size = UDim2.new(0,300,0,26)
+    sliderGroup.frame.BackgroundColor3 = Color3.fromRGB(34,34,40)
+    sliderGroup.frame.Parent = Hub
+    Instance.new("UICorner", sliderGroup.frame)
+
+    sliderGroup.bar = Instance.new("Frame")
+    sliderGroup.bar.BackgroundColor3 = color
+    sliderGroup.bar.Size = UDim2.new((value-min)/(max-min),0,1,0)
+    sliderGroup.bar.Parent = sliderGroup.frame
+    Instance.new("UICorner", sliderGroup.bar)
+
+    local dragging = false
+    local lastUpdate = 0
+    
+    sliderGroup.frame.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then 
+            dragging = true 
+        end
+    end)
+    
+    sliderGroup.frame.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then 
+            dragging = false 
+        end
+    end)
+    
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and tick() - lastUpdate > 0.05 then
+            lastUpdate = tick()
+            local rel = math.clamp((i.Position.X-sliderGroup.frame.AbsolutePosition.X)/sliderGroup.frame.AbsoluteSize.X,0,1)
+            sliderGroup.bar.Size = UDim2.new(rel,0,1,0)
+            local v = math.floor(min+rel*(max-min))
+            sliderGroup.label.Text = text..": "..v
+            callback(v)
+        end
+    end)
+    
+    sliders[text] = sliderGroup
+    return sliderGroup
+end
+
+createSlider(138,"FOV Size",MIN_FOV,MAX_FOV,FOV,Color3.fromRGB(0,190,255),function(v) FOV=v end)
+createSlider(192,"Aim Distance",MIN_DISTANCE,MAX_DISTANCE,AIM_DISTANCE,Color3.fromRGB(255,170,0),function(v) AIM_DISTANCE=v end)
+
+-- ================= ESP SYSTEM OPTIMIZED =================
+local highlights = {}
+local espPool = setmetatable({}, {__mode = "k"})
+
+local function getHighlight()
+    for hl, _ in pairs(espPool) do
+        if hl and hl.Parent == nil then
+            return hl
+        end
+    end
+    
+    local hl = Instance.new("Highlight")
+    hl.FillTransparency = 0.85
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    espPool[hl] = true
+    return hl
+end
+
+local function addESP(player)
+    if player == LocalPlayer or highlights[player] then return end
+    
+    local hl = getHighlight()
+    hl.Parent = ScreenGui
+    highlights[player] = hl
+    
+    local function updateAdornee(character)
+        if character then
+            hl.Adornee = character
+        end
+    end
+    
+    if player.Character then
+        updateAdornee(player.Character)
+    end
+    
+    player.CharacterAdded:Connect(updateAdornee)
+    player.CharacterRemoving:Connect(function()
+        hl.Adornee = nil
+    end)
+end
+
+local function removeESP(player)
+    local hl = highlights[player]
+    if hl then
+        hl.Adornee = nil
+        hl.Parent = nil
+        highlights[player] = nil
+        espPool[hl] = true
+    end
+end
+
+-- ================= AIMBOT OPTIMIZED =================
+local function getAimPart(char)
+    if AimPartMode == "Head" then
+        return char:FindFirstChild("Head")
+    else
+        return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso")
+    end
+end
+
+local function isVisible(part, character)
+    if not part or not character then return false end
+    
+    _cache.raycastParams.FilterDescendantsInstances = {LocalPlayer.Character, character}
+    
+    local origin = Camera.CFrame.Position
+    local direction = (part.Position - origin).Unit
+    local distance = (part.Position - origin).Magnitude
+    
+    local ray = workspace:Raycast(origin, direction * distance, _cache.raycastParams)
+    
+    if ray then
+        local hitPart = ray.Instance
+        return hitPart and (hitPart:IsDescendantOf(character) or hitPart:IsDescendantOf(LocalPlayer.Character))
+    end
+    
+    return true
+end
+
+local function isPlayerExcluded(player)
+    for _, excluded in ipairs(ExcludedPlayers) do
+        if excluded == player then
+            return true
+        end
+    end
+    return false
+end
+
+local lastAimUpdate = 0
+local function getTarget()
+    if tick() - lastAimUpdate < 0.016 then return nil end -- ~60 FPS máximo
+    
+    lastAimUpdate = tick()
+    local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    local bestTarget = nil
+    local bestDistance = FOV * 2
+    
+    for _, player in ipairs(_cache.players) do
+        if isPlayerExcluded(player) then continue end
+        
+        local character = player.Character
+        if not character then continue end
+        
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then continue end
+        
+        local aimPart = getAimPart(character)
+        if not aimPart then continue end
+        
+        local distanceToPlayer = (aimPart.Position - Camera.CFrame.Position).Magnitude
+        if distanceToPlayer > AIM_DISTANCE then continue end
+        
+        if not isVisible(aimPart, character) then continue end
+        
+        local screenPosition, onScreen = Camera:WorldToViewportPoint(aimPart.Position)
+        if not onScreen then continue end
+        
+        local screenDistance = (Vector2.new(screenPosition.X, screenPosition.Y) - center).Magnitude
+        if screenDistance < bestDistance then
+            bestDistance = screenDistance
+            bestTarget = aimPart
+        end
+    end
+    
+    return bestTarget
+end
+
+-- ================= MAIN UPDATE LOOP OPTIMIZED =================
+local lastRenderUpdate = 0
+RunService.RenderStepped:Connect(function(deltaTime)
+    _cache.frameCount = _cache.frameCount + 1
+    
+    -- Actualizar rainbow cada 2 frames
+    if _cache.frameCount % 2 == 0 then
+        updateRainbow()
+        
+        -- Actualizar colores ESP si está activado
+        if ESPEnabled then
+            for _, hl in pairs(highlights) do
+                if hl then
+                    hl.FillColor = RainbowColor
+                    hl.OutlineColor = RainbowColor
+                end
+            end
+        end
+    end
+    
+    -- Actualizar caché de jugadores cada 30 frames
+    if _cache.frameCount % 30 == 0 then
+        updatePlayerCache()
+    end
+    
+    -- Actualizar FOV Circle
+    local viewportSize = Camera.ViewportSize
+    FOVCircle.Position = UDim2.new(0, viewportSize.X / 2, 0, viewportSize.Y / 2)
+    FOVCircle.Size = UDim2.new(0, FOV * 2, 0, FOV * 2)
+    
+    -- Ejecutar aimbot con debouncing
+    if AimbotEnabled and tick() - lastRenderUpdate > 0.016 then
+        lastRenderUpdate = tick()
+        local target = getTarget()
+        if target then
+            Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, target.Position)
+        end
+    end
+end)
+
+-- ================= EVENT HANDLERS OPTIMIZED =================
+Players.PlayerAdded:Connect(function(player)
+    if ESPEnabled then
+        task.defer(addESP, player)
+    end
+    
+    if TeamCheckHub.Visible then
+        task.defer(function()
+            updatePlayerCache()
+            updateExcludedPlayersDisplay()
+        end)
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    removeESP(player)
+    
+    -- Remover de excluidos
+    for i = #ExcludedPlayers, 1, -1 do
+        if ExcludedPlayers[i] == player then
+            table.remove(ExcludedPlayers, i)
+            break
+        end
+    end
+    
+    if TeamCheckHub.Visible then
+        task.defer(function()
+            updatePlayerCache()
+            updateExcludedPlayersDisplay()
+        end)
+    end
+end)
+
+-- Limpieza inicial
+task.defer(function()
+    updatePlayerCache()
+    
+    if ESPEnabled then
+        for _, player in ipairs(_cache.players) do
+            addESP(player)
+        end
+    end
+end)
+
+-- Limpieza de recursos cuando se cierra
+game:BindToClose(function()
+    for _, hl in pairs(highlights) do
+        if hl then hl:Destroy() end
+    end
+    
+    for _, hl in pairs(espPool) do
+        if hl then hl:Destroy() end
+    end
+    
+    ScreenGui:Destroy()
+end)
